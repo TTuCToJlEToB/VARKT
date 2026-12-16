@@ -1,0 +1,43 @@
+{
+  "BECO": {
+    "t_s": 133.84,
+    "altitude_m": 45812.3,
+    "speed_ms": 1680.26,
+    "orbital_speed_ms": 1823.1,
+    "g_force": 4.348,
+    "mass_kg": 4744.7
+  },
+  "max_q_ascent": {
+    "t_s": 63.52,
+    "dynp_Pa": 20862.6,
+    "altitude_m": 7652.3,
+    "speed_ms": 316.06
+  },
+  "max_g_ascent": 4.348,
+  "apogee": {
+    "t_s": 395.93,
+    "altitude_m": 188601.9,
+    "downrange_m": 264242.4,
+    "speed_ms": 935.53,
+    "orbital_speed_ms": 1165.46
+  },
+  "max_orbital_speed_ms": 1824.83,
+  "retro": {
+    "t_start": 405.97,
+    "t_end": 410.87,
+    "speed_before": 936.67,
+    "speed_after": 743.09
+  },
+  "max_g_descent": {
+    "g": 9.186,
+    "t_s": 670.64,
+    "altitude_m": 15277.5
+  },
+  "end": {
+    "t_s": 1170.87,
+    "downrange_m": 459970.6,
+    "speed_ms": 0.15,
+    "situation": "splashed"
+  },
+  "warp_rows": 3026
+}
