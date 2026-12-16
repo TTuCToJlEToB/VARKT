@@ -3,187 +3,254 @@ import math
 import time
 import krpc
 
+# Интервал записи телеметрии: 0.1 секунды.
 DT = 0.1
+
+# Имя CSV-файла, в который будет записываться телеметрия.
 OUT = "mr3_telemetry.csv"
 
+# Подключение к KSP через kRPC.
 conn = krpc.connect(name="MR3 telemetry")
 sc = conn.space_center
+
+# Тело, относительно которого считываются параметры полёта.
 body = sc.bodies["Kerbin"]
 
-H0 = None
-LAT0 = LON0 = None
+# Начальные условия старта. Заполняются ниже после создания объекта Bind.
+H0 = None                  # Высота стартовой площадки над уровнем моря, м.
+LAT0 = LON0 = None         # Начальные широта и долгота, градусы.
 
 
 def downrange(lat, lon):
+    """Вычисляет дальность по поверхности от точки старта до текущей точки, м."""
+
+    # Перевод начальной и текущей широты из градусов в радианы.
     p1, p2 = math.radians(LAT0), math.radians(lat)
+
+    # Разность долгот также переводится в радианы.
     dl = math.radians(lon - LON0)
 
+    # Вычисление haversine — промежуточной величины для центрального угла
+    # между двумя точками на сфере.
     a = (
         math.sin((p2 - p1) / 2) ** 2
         + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
     )
 
+    # Длина дуги большого круга: R * центральный угол.
+    # Формула haversine: d = 2R * asin(sqrt(a)).
     return 2 * body.equatorial_radius * math.asin(math.sqrt(a))
 
 
 class Bind:
+    """Собирает потоки телеметрии активного корабля и формирует строку данных."""
+
     def __init__(self):
-        self.ves = None
-        self.rebind()
+        self.ves = None           # Объект текущего активного корабля.
+        self.rebind()             # Создать потоки для текущего корабля.
 
     def rebind(self):
+        # Получить активный корабль и сохранить ссылку на него.
         v = sc.active_vessel
         self.ves = v
 
-        fr = v.flight(body.reference_frame)
-        fs = v.flight()
-        o = v.orbit
+        # Объекты доступа к параметрам полёта и орбиты.
+        fr = v.flight(body.reference_frame)  # Параметры в системе отсчёта поверхности Кербина.
+        fs = v.flight()                      # Параметры полёта в стандартной системе kRPC.
+        o = v.orbit                         # Орбитальные параметры корабля.
 
+        # Вспомогательная функция: создать поток чтения указанного свойства.
+        # Поток позволяет получать обновляемое значение без повторного вызова getattr.
         S = lambda obj, name: conn.add_stream(getattr, obj, name)
 
+        # Создание потоков телеметрии. Ключ словаря — имя параметра,
+        # значение — функция-поток, возвращающая его текущее значение.
         self.s = dict(
-            met=S(v, "met"),
-            mass=S(v, "mass"),
-            thrust=S(v, "thrust"),
-            isp=S(v, "specific_impulse"),
-            situation=S(v, "situation"),
+            met=S(v, "met"),                       # Mission Elapsed Time — время миссии, с.
+            mass=S(v, "mass"),                     # Текущая масса корабля, кг.
+            thrust=S(v, "thrust"),                 # Суммарная тяга двигателей, Н.
+            isp=S(v, "specific_impulse"),          # Удельный импульс двигателей, с.
+            situation=S(v, "situation"),           # Состояние корабля: на орбите, на поверхности и т. п.
 
-            alt=S(fr, "surface_altitude"),
-            speed=S(fr, "speed"),
-            vs=S(fr, "vertical_speed"),
-            hs=S(fr, "horizontal_speed"),
-            lat=S(fr, "latitude"),
-            lon=S(fr, "longitude"),
+            alt=S(fr, "surface_altitude"),         # Высота над поверхностью, м.
+            speed=S(fr, "speed"),                  # Модуль скорости относительно поверхности/системы fr, м/с.
+            vs=S(fr, "vertical_speed"),            # Вертикальная составляющая скорости, м/с.
+            hs=S(fr, "horizontal_speed"),          # Горизонтальная составляющая скорости, м/с.
+            lat=S(fr, "latitude"),                 # Широта, градусы.
+            lon=S(fr, "longitude"),                # Долгота, градусы.
 
-            pitch=S(fs, "pitch"),
-            heading=S(fs, "heading"),
-            aoa=S(fs, "angle_of_attack"),
-            g=S(fs, "g_force"),
-            q=S(fs, "dynamic_pressure"),
-            mach=S(fs, "mach"),
-            drag=S(fs, "drag"),
+            pitch=S(fs, "pitch"),                  # Угол тангажа, градусы.
+            heading=S(fs, "heading"),              # Курс/азимут, градусы.
+            aoa=S(fs, "angle_of_attack"),          # Угол атаки, градусы.
+            g=S(fs, "g_force"),                    # Перегрузка в единицах g.
+            q=S(fs, "dynamic_pressure"),           # Динамическое давление q, Па.
+            mach=S(fs, "mach"),                    # Число Маха M = скорость / скорость звука.
+            drag=S(fs, "drag"),                    # Вектор аэродинамического сопротивления, Н.
 
-            apo=S(o, "apoapsis_altitude"),
-            ospeed=S(o, "speed"),
+            apo=S(o, "apoapsis_altitude"),         # Высота апоцентра орбиты, м.
+            ospeed=S(o, "speed"),                  # Орбитальная скорость, м/с.
         )
 
     def check(self):
+        # Если активный корабль изменился (например, после отделения ступени),
+        # пересоздать потоки, чтобы они ссылались на новый активный корабль.
         if sc.active_vessel != self.ves:
             self.rebind()
 
     def snap(self):
+        # Считать текущие значения всех потоков в один словарь.
         g = {k: s() for k, s in self.s.items()}
 
+        # drag — вектор сопротивления. Евклидова норма вектора даёт
+        # модуль силы сопротивления: sqrt(Dx² + Dy² + Dz²), Н.
         drag = math.sqrt(sum(c * c for c in g["drag"]))
 
+        # Собрать одну строку телеметрии. Названия полей согласованы
+        # с форматом данных, используемым моделью MR-3.
         return {
-            "ut": round(sc.ut, 2),
-            "t_s": 0.0,
-            "met_s": round(g["met"], 2),
+            "ut": round(sc.ut, 2),                # Universal Time — универсальное время KSP, с.
+            "t_s": 0.0,                            # Время от обнаружения начала тяги; ниже вычисляется в основном цикле.
+            "met_s": round(g["met"], 2),           # Время миссии по данным KSP, с.
 
+            # Высота относительно стартовой площадки: h = текущая высота - начальная высота.
             "altitude_m": round(g["alt"] - H0, 1),
-            "speed_ms": round(g["speed"], 2),
-            "orbital_speed_ms": round(g["ospeed"], 2),
-            "vspeed_ms": round(g["vs"], 2),
-            "hspeed_ms": round(g["hs"], 2),
+            "speed_ms": round(g["speed"], 2),      # Модуль скорости, м/с.
+            "orbital_speed_ms": round(g["ospeed"], 2),  # Орбитальная скорость, м/с.
+            "vspeed_ms": round(g["vs"], 2),        # Вертикальная скорость, м/с.
+            "hspeed_ms": round(g["hs"], 2),        # Горизонтальная скорость, м/с.
 
-            "mass_kg": round(g["mass"], 1),
-            "thrust_N": round(g["thrust"], 1),
+            "mass_kg": round(g["mass"], 1),        # Масса корабля, кг.
+            "thrust_N": round(g["thrust"], 1),    # Текущая суммарная тяга, Н.
 
-            "pitch_deg": round(g["pitch"], 2),
-            "heading_deg": round(g["heading"], 1),
-            "aoa_deg": round(g["aoa"], 2),
+            "pitch_deg": round(g["pitch"], 2),    # Тангаж, градусы.
+            "heading_deg": round(g["heading"], 1),# Курс, градусы.
+            "aoa_deg": round(g["aoa"], 2),        # Угол атаки, градусы.
 
-            "g_force": round(g["g"], 3),
-            "dynp_Pa": round(g["q"], 1),
-            "mach": round(g["mach"], 3),
-            "drag_N": round(drag, 1),
+            "g_force": round(g["g"], 3),          # Перегрузка, g.
+            "dynp_Pa": round(g["q"], 1),          # Динамическое давление, Па.
+            "mach": round(g["mach"], 3),          # Число Маха, безразмерная величина.
+            "drag_N": round(drag, 1),             # Модуль силы сопротивления, Н.
 
-            "apoapsis_m": round(g["apo"], 1),
-            "isp_s": round(g["isp"], 1),
+            "apoapsis_m": round(g["apo"], 1),     # Высота апоцентра, м.
+            "isp_s": round(g["isp"], 1),          # Удельный импульс, с.
 
+            # Дальность по поверхности от старта до текущего положения, м.
             "downrange_m": round(
                 downrange(g["lat"], g["lon"]), 1
             ),
 
+            # Текущий коэффициент ускорения времени: сначала rail warp,
+            # если он равен нулю — используется physics warp.
             "warp": sc.rails_warp_factor or sc.physics_warp_factor,
+
+            # Оставить только последнее слово перечисления kRPC (например, LANDED -> landed).
             "situation": str(g["situation"]).split(".")[-1],
+
+            # Состояния парашютов в виде строки; см. метод chute_states.
             "chutes": self.chute_states(g),
         }
 
     def chute_states(self, g):
+        # Не опрашивать парашюты на большой высоте или во время набора высоты.
+        # При снижении ниже 15 км вернуть состояния всех парашютов.
         if g["alt"] > 15000 or g["vs"] >= 0:
             return ""
 
         try:
+            # Для каждого парашюта записать номер ступени и состояние.
+            # Например: "0:DEPLOYED|1:ACTIVE".
             return "|".join(
                 "%d:%s" % (
-                    p.part.stage,
-                    str(p.state).split(".")[-1]
+                    p.part.stage,                       # Номер ступени, к которой относится парашют.
+                    str(p.state).split(".")[-1]        # Текстовое состояние парашюта.
                 )
                 for p in self.ves.parts.parachutes
             )
         except Exception:
+            # "?" означает, что получить список/состояния парашютов не удалось.
             return "?"
 
 
+# Создать сборщик телеметрии для текущего активного корабля.
 b = Bind()
 
+# Считать координаты и высоту стартовой точки.
+# Эти значения используются для расчёта дальности и относительной высоты.
 fl0 = b.ves.flight(body.reference_frame)
 
-LAT0 = fl0.latitude
-LON0 = fl0.longitude
-H0 = fl0.surface_altitude
+LAT0 = fl0.latitude                    # Широта старта, градусы.
+LON0 = fl0.longitude                   # Долгота старта, градусы.
+H0 = fl0.surface_altitude              # Высота стартовой площадки, м.
 
 
-rows = []
-next_ut = 0.0
-T0 = None
-launched = False
+rows = []                               # Список записанных строк в памяти (в этом скрипте далее не используется).
+next_ut = 0.0                           # Момент UT, начиная с которого разрешена следующая запись.
+T0 = None                               # UT момента обнаружения начала работы двигателя.
+launched = False                        # Флаг: тяга выше порога уже была обнаружена.
 
 try:
+    # Открыть CSV для записи. newline="" предотвращает лишние пустые строки,
+    # encoding="utf-8" задаёт кодировку файла.
     with open(OUT, "w", newline="", encoding="utf-8") as f:
-        w = None
+        w = None                        # CSV-записыватель создаётся при первой сохраняемой строке.
 
         while True:
+            # Проверить, не сменился ли активный корабль.
             b.check()
 
+            # Получить текущий снимок телеметрии.
             row = b.snap()
 
+            # Если тяга превысила 1 Н и начало отсчёта ещё не задано,
+            # запомнить UT как время начала записи полёта T0.
             if row["thrust_N"] > 1 and T0 is None:
                 T0 = sc.ut
 
+            # Время от начала тяги: t = UT_текущий - UT_начала_тяги.
+            # До обнаружения тяги время полёта в этом поле равно нулю.
             row["t_s"] = (
                 round(sc.ut - T0, 2)
                 if T0 is not None else 0.0
             )
 
+            # Установить флаг старта, когда тяга стала больше 1 Н.
             if row["thrust_N"] > 1:
                 launched = True
 
+            # Записывать данные только после начала работы двигателя
+            # и не чаще одного раза за интервал DT.
             if launched and sc.ut >= next_ut:
+                # Следующая запись разрешена через DT секунд UT.
                 next_ut = sc.ut + DT
 
+                # При первой записи создать CSV DictWriter и заголовок.
                 if w is None:
                     w = csv.DictWriter(
                         f,
-                        fieldnames=list(row.keys())
+                        fieldnames=list(row.keys())  # Имена столбцов берутся из ключей строки.
                     )
                     w.writeheader()
 
+                # Записать текущую строку в CSV и сбросить буфер на диск.
                 w.writerow(row)
                 f.flush()
 
+                # Сохранить строку также в оперативной памяти.
                 rows.append(row)
 
+            # Завершить сбор, если прошло более 60 секунд от начала тяги
+            # и корабль находится на воде или на суше.
             if row["t_s"] > 60 and row["situation"] in (
                 "splashed", "landed"
             ):
                 break
 
+            # Небольшая пауза между опросами kRPC, чтобы не загружать соединение.
             time.sleep(0.02)
 
 except KeyboardInterrupt:
+    # Позволяет остановить сбор вручную сочетанием Ctrl+C.
     print("Сбор телеметрии остановлен.")
 
+# Сообщить путь к сохранённому файлу телеметрии.
 print("Телеметрия сохранена:", OUT)
